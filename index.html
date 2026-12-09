@@ -68,10 +68,9 @@
             <button id="media-share-btn">動画を流す</button>
         </div>
         <div id="media-container">
-            <div id="media-menu"><div class="media-tabs"><button class="media-tab-btn active">YouTube (同期中)</button></div><button id="pip-btn" class="media-tab-btn" style="background:#28a745; cursor:pointer;">📺 小窓で見る</button><button id="open-yt-btn" class="media-tab-btn" style="background:#ff0000; cursor:pointer; margin-left:5px;">▶ YouTubeで開く</button></div>
+            <div id="media-menu"><div class="media-tabs"><button class="media-tab-btn active">YouTube (同期中)</button></div></div>
             <div id="media-screen"><div id="youtube-player"></div></div>
         </div>
-        <div id="pip-hint" style="display:none; color:#fff; font-size:0.8rem; margin-top:8px; line-height:1.5;"></div>
     </div>
 
     <div id="messages"></div>
@@ -116,85 +115,6 @@
             }
         });
     };
-
-    // 小窓（ピクチャーインピクチャー）対応
-    // プレイヤーのiframeにPiP・全画面の許可を付ける
-    const setIframeAllow = () => {
-        try {
-            const iframe = window.player && window.player.getIframe && window.player.getIframe();
-            if (iframe) {
-                iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
-                iframe.setAttribute('allowfullscreen', '');
-            }
-        } catch (e) {}
-        // OSに「メディア再生中」と伝える（小窓化・バックグラウンド扱いの補助）
-        try {
-            if ('mediaSession' in navigator) {
-                if (!navigator.mediaSession.metadata) {
-                    navigator.mediaSession.metadata = new MediaMetadata({ title: '同時視聴', artist: 'YouTube' });
-                }
-                if (window.player && window.player.getPlayerState && window.YT) {
-                    const st = window.player.getPlayerState();
-                    navigator.mediaSession.playbackState = (st === YT.PlayerState.PLAYING) ? 'playing' : (st === YT.PlayerState.PAUSED ? 'paused' : 'none');
-                }
-            }
-        } catch (e) {}
-    };
-    setInterval(setIframeAllow, 2000);
-    const waitPlayer = setInterval(() => {
-        if (window.player && window.player.addEventListener) {
-            window.player.addEventListener('onReady', setIframeAllow);
-            clearInterval(waitPlayer);
-        }
-    }, 500);
-    setTimeout(() => clearInterval(waitPlayer), 10000);
-
-    const showPipHint = (text) => {
-        const hint = document.getElementById('pip-hint');
-        if (!hint) return;
-        hint.textContent = text;
-        hint.style.display = 'block';
-        clearTimeout(window._pipHintTimer);
-        window._pipHintTimer = setTimeout(() => { hint.style.display = 'none'; }, 8000);
-    };
-
-    document.getElementById('pip-btn').addEventListener('click', async () => {
-        const screen = document.getElementById('media-screen');
-        // PC版Chromeなど：iframeごと小窓に切り離す
-        if ('documentPictureInPicture' in window) {
-            try {
-                if (window.documentPictureInPicture.window) {
-                    window.documentPictureInPicture.window.close();
-                    return;
-                }
-                const pipWindow = await window.documentPictureInPicture.requestWindow({ width: 480, height: 270 });
-                const style = pipWindow.document.createElement('style');
-                style.textContent = 'html,body{margin:0;padding:0;height:100%;background:#000;} #media-screen{width:100%!important;height:100%!important;}';
-                pipWindow.document.head.appendChild(style);
-                pipWindow.document.body.appendChild(screen);
-                pipWindow.addEventListener('pagehide', () => {
-                    document.getElementById('media-container').appendChild(screen);
-                });
-                return;
-            } catch (e) { /* 失敗したら全画面方式にフォールバック */ }
-        }
-        // スマホChrome：全画面にしてからホームボタンを押すと小窓になる
-        try {
-            const iframe = window.player && window.player.getIframe && window.player.getIframe();
-            const target = iframe || screen;
-            if (target.requestFullscreen) await target.requestFullscreen();
-            else if (target.webkitRequestFullscreen) target.webkitRequestFullscreen();
-            showPipHint('全画面になりました。このままホームボタンを押すと、小窓（ピクチャーインピクチャー）で見続けられます。ならない場合は「設定 → アプリ → Chrome → ピクチャー イン ピクチャー」が許可になっているか確認してください。');
-        } catch (e) {
-            showPipHint('小窓にできませんでした。動画を全画面にしてからホームボタンを押してみてください。');
-        }
-    });
-
-    // YouTubeアプリ（またはYouTubeサイト）で今の動画を開く
-    document.getElementById('open-yt-btn').addEventListener('click', () => {
-        const id = window.currentVideoId;
-        if (id) window.open('https://www.youtube.com/watch?v=' + id, '_blank');
-    });
 </script>
 
 <script type="module">
