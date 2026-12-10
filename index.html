@@ -275,6 +275,8 @@
     let isUpdatingSpotify = false;
     let lastRemoteSeekAt = 0;
     let localPauseHoldUntil = 0;
+    let seekDisabledUntil = 0;
+    let pendingSeekCheck = null;
     // playback_updateは状態変化のときしか来ないことがあるので、最後の報告位置＋経過時間で現在位置を推定する
     function currentSpotifyPos() {
         let pos = spotifyPosSec;
@@ -330,6 +332,10 @@
                 if (!d) return;
                 spotifyPosSec = (d.position || 0) / 1000;
                 spotifyPosAt = Date.now();
+                if (pendingSeekCheck && Date.now() >= pendingSeekCheck.at) {
+                    if (spotifyPosSec < pendingSeekCheck.target - 20) seekDisabledUntil = Date.now() + 300000;
+                    pendingSeekCheck = null;
+                }
                 if (pendingSpotifyAction && d.duration > 0) {
                     const act = pendingSpotifyAction;
                     pendingSpotifyAction = null;
@@ -372,7 +378,7 @@
         setMediaMode('spotify');
         ensureSpotifyController(() => {
             isUpdatingSpotify = true;
-            const ageSec = data.state === 'playing' ? Math.max(0, (Date.now() - (data.timestamp || Date.now())) / 1000) : 0;
+            const ageSec = data.state === 'playing' ? Math.min(10, Math.max(0, (Date.now() - (data.timestamp || Date.now())) / 1000)) : 0;
             const remotePos = (data.currentTime || 0) + ageSec;
             if (data.uri !== currentSpotifyUri) {
                 currentSpotifyUri = data.uri;
@@ -380,14 +386,19 @@
                 spotifyController.loadUri(data.uri);
             } else {
                 const myPos = currentSpotifyPos();
-                const nearZeroYank = remotePos < 5 && myPos > 20;
-                if (!nearZeroYank && Math.abs(myPos - remotePos) > 12 && Date.now() - lastRemoteSeekAt > 10000) {
+                // 相手が大きく後ろの位置を送ってきたときは相手側の不調とみなし、位置は追わない（巻き戻し合いの防止）
+                if (myPos - remotePos <= 30 && Math.abs(myPos - remotePos) > 12 && Date.now() > seekDisabledUntil && Date.now() - lastRemoteSeekAt > 10000) {
                     lastRemoteSeekAt = Date.now();
+                    pendingSeekCheck = { target: remotePos, at: Date.now() + 6000 };
                     try { spotifyController.seek(remotePos); } catch (e) {}
                 }
+                // play/pauseは、自分の状態が相手と本当に違うときだけ送る（再生中のplay()再送で最初に戻る端末があるため）
                 try {
-                    if (data.state === 'playing') { if (Date.now() > localPauseHoldUntil) spotifyController.play(); }
-                    else spotifyController.pause();
+                    if (data.state === 'playing') {
+                        if (lastSpotifyPaused === true && Date.now() > localPauseHoldUntil) spotifyController.play();
+                    } else {
+                        if (lastSpotifyPaused === false) spotifyController.pause();
+                    }
                 } catch (e) {}
                 lastSpotifyPaused = data.state !== 'playing';
             }
