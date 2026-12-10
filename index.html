@@ -24,6 +24,8 @@
         #tab-spotify.active { background: #1db954; }
         #media-screen { width: 100%; height: 200px; background: #000; position: relative; }
         #youtube-player { width: 100%; height: 100%; border: none; }
+        #yt-thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; z-index: 2; }
+        #yt-loading { position: absolute; left: 0; right: 0; bottom: 8px; text-align: center; color: #fff; font-size: 12px; text-shadow: 0 1px 3px #000; pointer-events: none; z-index: 3; }
         #spotify-wrap { width: 100%; height: 100%; display: none; }
         #spotify-wrap iframe { width: 100%; height: 100%; border: none; }
 
@@ -73,7 +75,7 @@
         </div>
         <div id="media-container">
             <div id="media-menu"><div class="media-tabs"><button class="media-tab-btn active" id="tab-youtube">YouTube (同期中)</button><button class="media-tab-btn" id="tab-spotify">Spotify (同期中)</button></div></div>
-            <div id="media-screen"><div id="youtube-player"></div><div id="spotify-wrap"><div id="spotify-player"></div></div></div>
+            <div id="media-screen"><div id="youtube-player"></div><img id="yt-thumb" alt=""><div id="yt-loading">読み込み中…</div><div id="spotify-wrap"><div id="spotify-player"></div></div></div>
         </div>
     </div>
 
@@ -116,16 +118,31 @@
 <script>
     window.player = null; 
     window.currentVideoId = "JFf3uASYM4E"; 
-    window.onYouTubeIframeAPIReady = function() {
+    window._ytApiReadyResolve = null;
+    window.ytApiReady = new Promise(r => { window._ytApiReadyResolve = r; });
+    window.onYouTubeIframeAPIReady = function() { window._ytApiReadyResolve(); };
+    window.createYTPlayer = function(videoId, startSeconds) {
+        if (window.player) return;
         window.player = new YT.Player('youtube-player', {
-            height: '100%', width: '100%', videoId: window.currentVideoId,
+            height: '100%', width: '100%', videoId: videoId,
             playerVars: { 'autoplay': 1, 'controls': 1 },
-            events: { 
-                'onReady': () => { if(window.loadInitialVideo) window.loadInitialVideo(); },
-                'onStateChange': (e) => { if(window.onPlayerStateChangeCallback) window.onPlayerStateChangeCallback(e); } 
+            events: {
+                'onReady': () => {
+                    if (startSeconds > 1) { try { window.player.seekTo(startSeconds, true); } catch (e) {} }
+                    if (window.onYTPlayerReady) window.onYTPlayerReady();
+                },
+                'onStateChange': (e) => { if (window.onPlayerStateChangeCallback) window.onPlayerStateChangeCallback(e); }
             }
         });
     };
+    // YouTubeのAPIが8秒経っても来なければ、読み込み直しを1回だけ試す
+    setTimeout(() => {
+        if (!window.YT) {
+            const sc = document.createElement('script');
+            sc.src = 'https://www.youtube.com/iframe_api';
+            document.head.appendChild(sc);
+        }
+    }, 8000);
 </script>
 
 <script type="module">
@@ -147,18 +164,42 @@
     let isUpdatingFromFirebase = false;
     let activeMessageId = null;
 
-    window.loadInitialVideo = async () => {
+    // 読み込み中は真っ黒にせずサムネイルを出す
+    let ytThumbWanted = true;
+    function applyYTThumb() {
+        const show = (mediaMode === 'youtube' && ytThumbWanted);
+        document.getElementById('yt-thumb').style.display = show ? 'block' : 'none';
+        document.getElementById('yt-loading').style.display = show ? 'block' : 'none';
+    }
+    function setYTThumb(videoId) {
+        if (videoId) document.getElementById('yt-thumb').src = 'https://i.ytimg.com/vi/' + videoId + '/hqdefault.jpg';
+        ytThumbWanted = true;
+        applyYTThumb();
+    }
+    function hideYTThumb() { ytThumbWanted = false; applyYTThumb(); }
+    window.onYTPlayerReady = () => hideYTThumb();
+
+    // 最初に共有状態を読んでから、その動画でプレイヤーを作る（仮の動画を挟まない）
+    (async () => {
+        let videoId = window.currentVideoId, startSeconds = 0;
         try {
-            const snap = await getDoc(doc(db, "shared_media_v4", "current"));
-            if (snap.exists()) {
-                const data = snap.data();
-                window.currentVideoId = data.videoId;
-                window.player.loadVideoById({ videoId: data.videoId, startSeconds: data.currentTime });
+            const snap = await Promise.race([
+                getDoc(doc(db, "shared_media_v4", "current")),
+                new Promise(r => setTimeout(() => r(null), 3500))
+            ]);
+            if (snap && snap.exists()) {
+                const d = snap.data();
+                if (d.videoId) { videoId = d.videoId; startSeconds = d.currentTime || 0; }
             }
-        } catch(e){}
-    };
+        } catch (e) {}
+        window.currentVideoId = videoId;
+        setYTThumb(videoId);
+        try { await window.ytApiReady; } catch (e) {}
+        window.createYTPlayer(videoId, startSeconds);
+    })();
 
     window.onPlayerStateChangeCallback = function(event) {
+        hideYTThumb();
         if (event.data === YT.PlayerState.PLAYING) requestWakeLock(); else releaseWakeLock();
         if (isUpdatingFromFirebase) return;
         syncToFirebase((event.data === YT.PlayerState.PLAYING) ? "playing" : "paused", window.player.getCurrentTime());
@@ -187,6 +228,7 @@
 
     // 同期チェックの頻度を5秒に1回に軽減
     setInterval(() => {
+        if (!window.YT) return;
         if (window.player?.getPlayerState?.() === YT.PlayerState.PLAYING && !isUpdatingFromFirebase) {
             syncToFirebase("playing", window.player.getCurrentTime());
         }
@@ -199,7 +241,7 @@
         if (data.updatedBy === myId) return;
         if (data.mode) setMediaMode(data.mode);
         isUpdatingFromFirebase = true;
-        if (data.videoId !== window.currentVideoId) { window.currentVideoId = data.videoId; window.player.loadVideoById({ videoId: data.videoId, startSeconds: data.currentTime }); }
+        if (data.videoId !== window.currentVideoId) { window.currentVideoId = data.videoId; setYTThumb(data.videoId); window.player.loadVideoById({ videoId: data.videoId, startSeconds: data.currentTime }); }
         else {
             if (Math.abs(window.player.getCurrentTime() - data.currentTime) > 3.0) window.player.seekTo(data.currentTime, true);
             if (data.state === 'playing' && window.player.getPlayerState() !== YT.PlayerState.PLAYING) window.player.playVideo();
@@ -240,6 +282,7 @@
             screen.style.height = '200px';
             if (spotifyController) { try { spotifyController.pause(); } catch (e) {} }
         }
+        applyYTThumb();
     }
     document.getElementById('tab-youtube').onclick = () => setMediaMode('youtube');
     document.getElementById('tab-spotify').onclick = () => { setMediaMode('spotify'); ensureSpotifyController(); };
@@ -490,8 +533,9 @@
             setMediaMode('youtube');
             const videoId = match[1].substring(0, 11);
             window.currentVideoId = videoId;
-            window.player.loadVideoById(videoId); 
-            syncToFirebase('playing', 0); 
+            window.player.loadVideoById(videoId);
+            setYTThumb(videoId);
+            syncToFirebase('playing', 0);
         }
         document.getElementById('media-url-input').value = '';
     };
