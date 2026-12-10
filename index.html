@@ -72,7 +72,7 @@
             <button id="media-share-btn">動画を流す</button>
         </div>
         <div id="media-container">
-            <div id="media-menu"><div class="media-tabs"><button class="media-tab-btn active" id="tab-youtube">YouTube (同期中)</button><button class="media-tab-btn" id="tab-spotify">Spotify (同期中)</button></div><button class="media-tab-btn active" id="wakelock-btn" style="background:#555;">☀️ 閉じない</button></div>
+            <div id="media-menu"><div class="media-tabs"><button class="media-tab-btn active" id="tab-youtube">YouTube (同期中)</button><button class="media-tab-btn" id="tab-spotify">Spotify (同期中)</button></div></div>
             <div id="media-screen"><div id="youtube-player"></div><div id="spotify-wrap"><div id="spotify-player"></div></div></div>
         </div>
     </div>
@@ -174,13 +174,6 @@
     function releaseWakeLock() {
         if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
     }
-    document.getElementById('wakelock-btn').onclick = () => {
-        wakeLockWanted = !wakeLockWanted;
-        const btn = document.getElementById('wakelock-btn');
-        btn.style.background = wakeLockWanted ? '#555' : '#222';
-        btn.style.opacity = wakeLockWanted ? '1' : '0.5';
-        if (wakeLockWanted) requestWakeLock(); else releaseWakeLock();
-    };
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState !== 'visible' || !wakeLockWanted) return;
         const ytPlaying = window.player?.getPlayerState?.() === 1;
