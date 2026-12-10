@@ -271,6 +271,8 @@
     let lastSpotifyPaused = null;
     let pendingSpotifyAction = null;
     let isUpdatingSpotify = false;
+    let lastPosReport = null;
+    let lastSpotifyActionId = null;
     // Spotifyは、再生/停止の操作が起きたときだけ、その時点の位置も一緒に送って合わせる（位置の連続同期はしない）
 
     window.onSpotifyApiReadyCallback = (api) => { spotifyAPI = api; };
@@ -330,11 +332,18 @@
                     return;
                 }
                 if (d.isPaused) releaseWakeLock(); else requestWakeLock();
-                if (isUpdatingSpotify) { lastSpotifyPaused = d.isPaused; return; }
+                const posSec = (d.position || 0) / 1000;
+                if (isUpdatingSpotify) { lastSpotifyPaused = d.isPaused; lastPosReport = { pos: posSec, at: Date.now(), paused: d.isPaused }; return; }
                 if (lastSpotifyPaused !== null && d.isPaused !== lastSpotifyPaused) {
-                    syncSpotifyToFirebase(d.isPaused ? 'paused' : 'playing', (d.position || 0) / 1000);
+                    syncSpotifyToFirebase(d.isPaused ? 'paused' : 'playing', posSec);
+                } else if (lastPosReport) {
+                    // 位置が予想より大きく飛んだらシーク操作とみなして送る（前へ4秒以上／後ろへ10秒以上）
+                    const expected = lastPosReport.pos + (lastPosReport.paused ? 0 : (Date.now() - lastPosReport.at) / 1000);
+                    const jump = posSec - expected;
+                    if (jump > 4 || jump < -10) syncSpotifyToFirebase(d.isPaused ? 'paused' : 'playing', posSec);
                 }
                 lastSpotifyPaused = d.isPaused;
+                lastPosReport = { pos: posSec, at: Date.now(), paused: d.isPaused };
             });
             const cbs = spotifyWaiters; spotifyWaiters = [];
             cbs.forEach(f => f());
@@ -343,7 +352,7 @@
 
     async function syncSpotifyToFirebase(state, time) {
         if (isUpdatingSpotify || !currentSpotifyUri) return;
-        try { await setDoc(doc(db, "shared_spotify_v1", "current"), { uri: currentSpotifyUri, state, currentTime: time, mode: 'spotify', updatedBy: myId, timestamp: Date.now() }); } catch (e) {}
+        try { await setDoc(doc(db, "shared_spotify_v1", "current"), { uri: currentSpotifyUri, state, currentTime: time, mode: 'spotify', updatedBy: myId, timestamp: Date.now(), actionId: myId + ':' + Date.now() + ':' + Math.floor(Math.random() * 1e6) }); } catch (e) {}
     }
 
     // 位置の定期同期はしない（再生/停止の変化が起きたときだけ送る）
@@ -355,19 +364,22 @@
         setMediaMode('spotify');
         ensureSpotifyController(() => {
             isUpdatingSpotify = true;
+            const actId = data.actionId || 'legacy';
+            const isNewAction = actId !== lastSpotifyActionId;
+            lastSpotifyActionId = actId;
             if (data.uri !== currentSpotifyUri) {
                 currentSpotifyUri = data.uri;
                 pendingSpotifyAction = { state: data.state, position: data.currentTime || 0 };
                 spotifyController.loadUri(data.uri);
-            } else {
-                // 状態が変わったときだけ、送られてきた位置に合わせて再生/停止する
+            } else if (isNewAction) {
+                // 新しい操作（再生/停止/シーク）が来たときだけ、その位置と状態に合わせる
                 try {
-                    if (data.state === 'playing' && lastSpotifyPaused === true) {
+                    if (data.state === 'playing') {
                         const pos = (data.currentTime || 0) + Math.min(5, Math.max(0, (Date.now() - (data.timestamp || Date.now())) / 1000));
                         if (pos > 1) { try { spotifyController.seek(pos); } catch (e) {} }
-                        spotifyController.play();
-                    } else if (data.state === 'paused' && lastSpotifyPaused === false) {
-                        spotifyController.pause();
+                        if (lastSpotifyPaused === true) spotifyController.play();
+                    } else {
+                        if (lastSpotifyPaused === false) spotifyController.pause();
                         if ((data.currentTime || 0) > 1) { try { spotifyController.seek(data.currentTime); } catch (e) {} }
                     }
                 } catch (e) {}
