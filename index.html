@@ -107,6 +107,11 @@
     <img id="modal-img" src="">
 </div>
 
+<script>
+    window._ytApiReadyResolve = null;
+    window.ytApiReady = new Promise(r => { window._ytApiReadyResolve = r; });
+    window.onYouTubeIframeAPIReady = function() { if (window._ytApiReadyResolve) window._ytApiReadyResolve(); };
+</script>
 <script src="https://www.youtube.com/iframe_api"></script>
 <script src="https://open.spotify.com/embed/iframe-api/v1"></script>
 <script>
@@ -118,11 +123,9 @@
 <script>
     window.player = null; 
     window.currentVideoId = "JFf3uASYM4E"; 
-    window._ytApiReadyResolve = null;
-    window.ytApiReady = new Promise(r => { window._ytApiReadyResolve = r; });
-    window.onYouTubeIframeAPIReady = function() { window._ytApiReadyResolve(); };
     window.createYTPlayer = function(videoId, startSeconds) {
         if (window.player) return;
+        window._ytCreatedWith = videoId;
         window.player = new YT.Player('youtube-player', {
             height: '100%', width: '100%', videoId: videoId,
             playerVars: { 'autoplay': 1, 'controls': 1 },
@@ -131,7 +134,8 @@
                     if (startSeconds > 1) { try { window.player.seekTo(startSeconds, true); } catch (e) {} }
                     if (window.onYTPlayerReady) window.onYTPlayerReady();
                 },
-                'onStateChange': (e) => { if (window.onPlayerStateChangeCallback) window.onPlayerStateChangeCallback(e); }
+                'onStateChange': (e) => { if (window.onPlayerStateChangeCallback) window.onPlayerStateChangeCallback(e); },
+                'onError': () => { if (window.onYTPlayerError) window.onYTPlayerError(); }
             }
         });
     };
@@ -179,7 +183,9 @@
     function hideYTThumb() { ytThumbWanted = false; applyYTThumb(); }
     window.onYTPlayerReady = () => hideYTThumb();
 
-    // 最初に共有状態を読んでから、その動画でプレイヤーを作る（仮の動画を挟まない）
+    window.onYTPlayerError = () => hideYTThumb();
+
+    // 共有状態を先に読んで正しい動画で作る。APIの準備が先に来たらその時点で作り、後から差し替える
     (async () => {
         let videoId = window.currentVideoId, startSeconds = 0;
         try {
@@ -195,8 +201,13 @@
         window.currentVideoId = videoId;
         setYTThumb(videoId);
         try { await window.ytApiReady; } catch (e) {}
-        window.createYTPlayer(videoId, startSeconds);
+        if (!window.player) window.createYTPlayer(videoId, startSeconds);
+        else if (window._ytCreatedWith !== videoId) window.player.loadVideoById({ videoId: videoId, startSeconds: startSeconds });
     })();
+    // APIの準備通知を取りこぼした場合の保険：6秒後にAPI自体は来ていれば直接作る
+    setTimeout(() => {
+        if (!window.player && window.YT && window.YT.Player) window.createYTPlayer(window.currentVideoId, 0);
+    }, 6000);
 
     window.onPlayerStateChangeCallback = function(event) {
         hideYTThumb();
